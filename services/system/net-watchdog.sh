@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vigila que el Pi tenga red y la recupera solo.
+# Vigila que el equipo tenga red y la recupera solo.
 #
 # Motivo: tras un corte de luz el router tarda mas en volver que el Pi. El wifi
 # no se reasocia y el sistema queda sin red por horas o dias. Verificado dos
@@ -11,7 +11,7 @@
 
 set -u
 GATEWAY="${GATEWAY:-192.168.0.1}"
-IFACE="${IFACE:-wlan0}"
+IFACE="${IFACE:-wlp2s0}"
 FALLOS_SOFT="${FALLOS_SOFT:-3}"    # ~3 min -> reasociar wifi
 FALLOS_HARD="${FALLOS_HARD:-10}"   # ~10 min -> reiniciar
 UPTIME_MIN=900                     # no reiniciar en los primeros 15 min de vida

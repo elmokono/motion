@@ -1,14 +1,13 @@
-<<<<<<< HEAD
-# motion — videovigilancia en Raspberry Pi
+# motion — videovigilancia en MINIPC
 
 Código de los servicios de grabación, etiquetado por IA y visualización que corren en
-`raspberrypi`. Este repo es el **espejo del código que vive en el server**; el server es
+`MINIPC`. Este repo es el **espejo del código que vive en el server**; el server es
 la fuente de verdad operativa.
 
-> **Todo comando de este repo se ejecuta vía `ssh daniel@raspberrypi`.** Ver
+> **Todo comando de este repo se ejecuta vía `ssh daniel@minipc`.** Ver
 > `.clinerules/general-rules.md`.
 
-## ⚠️ Credenciales ofuscadas: NO desplegar estos dos archivos tal cual
+## ⚠️ Credenciales ofuscadas: NO desplegar estos archivos tal cual
 
 Las credenciales están reemplazadas por `XXXXXXXXXXXXXXX` **solo en el repo**. El server
 conserva los valores reales.
@@ -17,8 +16,10 @@ conserva los valores reales.
 |---|---|
 | `services/video_tagger/tagger.py` | `API_KEY` (línea 12, y una copia comentada en la 1) |
 | `services/motion/motion.conf` | password RTSP en `netcam_url` y `netcam_high_url` |
+| `services/systemd/ngrok.service`, `services/system/motd-splash.sh` | dominio público de ngrok |
+| `services/system/minidlna.conf` | identificador de la cámara en `media_dir` |
 
-**Estos dos archivos ya no son copia byte a byte del server.** Copiarlos sin editar deja
+**Estos archivos ya no son copia byte a byte del server.** Copiarlos sin editar deja
 al tagger con una key inválida y a motion sin poder conectar con la cámara. Antes de
 desplegar cualquiera de los dos hay que reponer el valor real (ver más abajo).
 
@@ -35,6 +36,26 @@ Queda pendiente lo de fondo: **rotar** ambas credenciales (estuvieron en claro) 
 a un `EnvironmentFile=` de systemd. Ofuscar el repo evita filtraciones nuevas, no las ya
 ocurridas. Los `.tar.gz` de `backups/` siguen conteniendo los valores reales y por eso
 están en `.gitignore`.
+
+## Migración de la Raspberry Pi a MINIPC (2026-12-27)
+
+Los servicios corren en `MINIPC` (Intel N95, Debian 13, `192.168.0.195`), con el mismo disco
+de grabaciones. La Pi quedó apagada, con sus servicios deshabilitados. **No encender los
+servicios en las dos máquinas a la vez.** Lo que sigue sobre la tarjeta SD, `rpi-swap` y
+`brcmfmac` describe a la Pi y queda como historia.
+
+- **Los discos se identifican por UUID, nunca por `/dev/sdX`**: la letra cambia entre
+  arranques y `/dev/sda1` puede ser la partición de arranque.
+- La base de minidlna está en `/var/cache/minidlna` (disco interno).
+- `dnsmasq` está instalado pero deshabilitado: reparte DHCP por el puerto Ethernet.
+- También corren `vsftpd`, `ollama`, `ngrok`, el contenedor `alexa_gemini_webhook` y
+  OpenClaw (servicio de usuario `openclaw-gateway`).
+- **El SSD de grabaciones es ext4 desde el 2026-12-27**, conectado por USB (ASM1153). El
+  adaptador SATA inferior del mini PC daba errores de enlace: no usarlo para este disco.
+  Lo que este README dice sobre NTFS, `ntfs3` y `ntfsfix-hdd2.service` es historia.
+- **Se conservan las grabaciones desde el 2026-11-01**; 11 archivos de noviembre se
+  perdieron por el daño del NTFS. Lo anterior se borró al formatear.
+- **Retención: 60 días** (antes 180). En noviembre se grabaron ~2,5 GB por día.
 
 ## Arquitectura
 
@@ -57,7 +78,7 @@ por video.
 
 ## Mapa del repo → server
 
-| Ruta en el repo | Ruta en `raspberrypi` |
+| Ruta en el repo | Ruta en `MINIPC` |
 |---|---|
 | `services/motion/motion.conf` | `/etc/motion/motion.conf` |
 | `services/motion/camaras.sh` | `/etc/motion/camaras.sh` |
@@ -69,7 +90,10 @@ por video.
 | `services/system/net-watchdog.sh` | `/usr/local/sbin/net-watchdog.sh` |
 | `services/system/retencion-grabaciones.sh` | `/usr/local/sbin/retencion-grabaciones.sh` |
 | `services/system/journald-99-persistent-storage.conf` | `/etc/systemd/journald.conf.d/99-persistent-storage.conf` |
+| `services/system/motd-splash.sh` | `/etc/update-motd.d/20-splash` (splash del login SSH) |
+| `services/system/rpi-swap-50-solo-zram.conf` | `/etc/rpi/swap.conf.d/50-solo-zram.conf` |
 | `services/system/fstab` | `/etc/fstab` |
+| `services/system/minidlna.conf` | `/etc/minidlna.conf` |
 | `scripts/check-secrets.sh` | — (solo repo) |
 
 El venv (210 MB) y las grabaciones (63 GB) no se versionan.
@@ -120,6 +144,35 @@ etiquetados antes del 2026-09-17 no traen `vision_nocturna`, así que nunca dan 
 
 Respeta los límites del nivel gratuito: pausa de 30 s entre videos (RPM) y, ante un 429
 por cuota diaria, duerme hasta las 04:05 AM (reset de medianoche del Pacífico).
+
+### Robustez frente a la API (2026-09-28)
+
+El servicio quedó **colgado 1 h 43 min sin loguear un solo error**: `active` para systemd,
+bloqueado en `tcp_recvmsg` contra `172.217.112.4:443` con la conexión ESTABLECIDA.
+
+| Causa | Arreglo |
+|---|---|
+| El cliente no tenía timeout: una respuesta que nunca llega bloquea el proceso para siempre | `HttpOptions(timeout=120_000)` |
+| El bucle `while "PROCESSING"` no tenía salida | tope de `MAX_ESPERA_PROCESO=300 s`, después lo deja para el próximo ciclo |
+| Los 503 "high demand" dejaban huecos | `HttpRetryOptions(attempts=4, exp_base=2, max_delay=60)` sobre 429/500/502/503/504 |
+| Python bloque-bufferea stdout hacia el pipe de systemd: **un proceso colgado se ve igual que uno ocupado** | `Environment=PYTHONUNBUFFERED=1` en la unit |
+
+Los 503 son frecuentes e intermitentes, y **no dependen del modelo**: el 2026-09-28 fallaron
+por igual `gemini-3.5-flash-lite`, `gemini-flash-lite-latest`, `gemini-3.1-flash-lite` y
+`gemini-3.5-flash`, mientras el upload de archivos funcionaba. Es capacidad del tier
+gratuito, no algo que se resuelva cambiando de modelo. Frecuencia observada:
+
+```
+Sep 21  56 OK / 19 err     Sep 24  76 OK / 21 err     Sep 27  89 OK /  0 err
+Sep 22  93 OK / 94 err     Sep 25  76 OK / 10 err
+Sep 23  72 OK /  9 err     Sep 26  92 OK /  0 err
+```
+
+El sistema se recupera solo: los videos sin `.json` se reintentan en cada barrido.
+
+> **Al desplegar `tagger.py` desde el repo hay que reponer la API key.** Pasó el
+> 2026-09-28: se copió tal cual y el tagger quedó con `400 API_KEY_INVALID`. Ver el
+> procedimiento en *Desplegar cambios de este repo al server*.
 
 ### `motion-ui` — visualización
 Flask sirviendo una timeline (`vis-timeline`) con los eventos, reproductor de video y
@@ -219,7 +272,7 @@ Tres medidas (2026-09-21):
 |---|---|
 | **Power save del WiFi apagado** | `802-11-wireless.powersave=2` en el perfil `CASA-ALT`. Causa conocida de caídas con `brcmfmac` en Pi. |
 | **Journal persistente** | `/etc/systemd/journald.conf.d/99-persistent-storage.conf`, con tope de 100 MB. Antes los logs de arranque se perdían y no se podía diagnosticar. |
-| **`net-watchdog.timer`** | Cada minuto pinga el gateway. A los 3 fallos reasocia `wlan0`; a los 10 reinicia el equipo. |
+| **`net-watchdog.timer`** | Cada minuto pinga el gateway. A los 3 fallos reasocia `wlp2s0`; a los 10 reinicia el equipo. |
 
 > RPi OS trae `/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf` con
 > `Storage=volatile` para no desgastar la SD. Un drop-in en `/etc/` con número más alto lo
@@ -230,19 +283,35 @@ El watchdog no reinicia durante los primeros 15 minutos de uptime, para no entra
 si el router sigue apagado. Para ver su actividad:
 
 ```bash
-ssh daniel@raspberrypi 'journalctl -t net-watchdog --since today'
+ssh daniel@minipc 'journalctl -t net-watchdog --since today'
 ```
+
+## Cuidado de la tarjeta SD
+
+SanDisk 64 GB A2/U3/V30 (`SR64G`, fabricada 10/2020). Medido el 2026-09-25: en reposo
+recibe ~390 KB/min (~0,55 GB/día), casi todo del journal. Las grabaciones nunca tocan la
+SD (ramdisk → HDD), `/tmp` es tmpfs, `/` monta con `noatime` y `fstrim.timer` corre
+semanal. Dos ajustes del 2026-09-25:
+
+- **Swap solo zram.** El default `Mechanism=auto` resolvía a `zram+file`, con un
+  `/var/swap` de 2 GB en la SD para writeback. `rpi-swap` lo borra solo al arrancar con
+  el drop-in.
+- **`LogLevelMax=notice` en `net-watchdog.service`.** Filtra el "Starting/Finished" de
+  PID 1 (~4.300 líneas/día); los avisos del script salen por `logger` en `notice` y pasan.
+
+A propósito **no** se alargaron `commit=` ni `dirty_writeback`: bajarían el desgaste a
+cambio de perder más datos en cada corte de luz, que es el riesgo real de esta SD.
 
 ## Retención de grabaciones
 
 `retencion-grabaciones.timer` corre todos los días a las 04:30 y borra las carpetas
-anteriores a **180 días** (`DIAS_RETENCION` en la unidad, no en el script).
+anteriores a **60 días** (`DIAS_RETENCION` en la unidad, no en el script).
 
 ```bash
 # Simulacro, no borra nada:
-ssh daniel@raspberrypi 'sudo /usr/local/sbin/retencion-grabaciones.sh'
+ssh daniel@minipc 'sudo /usr/local/sbin/retencion-grabaciones.sh'
 # Con otra retención, solo para ver el efecto:
-ssh daniel@raspberrypi 'sudo DIAS_RETENCION=90 /usr/local/sbin/retencion-grabaciones.sh'
+ssh daniel@minipc 'sudo DIAS_RETENCION=90 /usr/local/sbin/retencion-grabaciones.sh'
 ```
 
 Dos salvaguardas: decide por el **nombre** de la carpeta (`YYYY-MM-DD`) y no por `mtime`,
@@ -274,12 +343,12 @@ una segunda generación de pérdida sobre video que ya venía re-encodeado. **De
 ## Operación
 
 ```bash
-ssh daniel@raspberrypi 'systemctl status motion motion-ui video_tagger'
-ssh daniel@raspberrypi 'sudo journalctl -u video_tagger -f'
-ssh daniel@raspberrypi 'sudo systemctl restart motion-ui'
+ssh daniel@minipc 'systemctl status motion motion-ui video_tagger'
+ssh daniel@minipc 'sudo journalctl -u video_tagger -f'
+ssh daniel@minipc 'sudo systemctl restart motion-ui'
 ```
 
-UI en `http://raspberrypi:5000`. Stream en vivo de motion en `:8081`, webcontrol en `:8080`.
+UI en `http://minipc:5000`. Stream en vivo de motion en `:8081`, webcontrol en `:8080`.
 
 ## Desplegar cambios de este repo al server
 
@@ -288,20 +357,20 @@ UI en `http://raspberrypi:5000`. Stream en vivo de motion en `:8081`, webcontrol
 > tomando el valor que ya está en el server:
 >
 > ```bash
-> KEY=$(ssh daniel@raspberrypi "sudo grep -oP '(?<=^API_KEY = \")[^\"]+' /opt/video_tagger/tagger.py")
+> KEY=$(ssh daniel@minipc "sudo grep -oP '(?<=^API_KEY = \")[^\"]+' /opt/video_tagger/tagger.py")
 > sed "s/XXXXXXXXXXXXXXX/$KEY/" services/video_tagger/tagger.py > /tmp/tagger.py
-> scp /tmp/tagger.py daniel@raspberrypi:/tmp/ && rm /tmp/tagger.py
-> ssh daniel@raspberrypi 'sudo cp /tmp/tagger.py /opt/video_tagger/ && sudo systemctl restart video_tagger'
+> scp /tmp/tagger.py daniel@minipc:/tmp/ && rm /tmp/tagger.py
+> ssh daniel@minipc 'sudo cp /tmp/tagger.py /opt/video_tagger/ && sudo systemctl restart video_tagger'
 > ```
 
 ```bash
 # Los de abajo son copia exacta del server y se despliegan directo.
 
-scp services/motion-ui/app.py             daniel@raspberrypi:/tmp/ && \
-  ssh daniel@raspberrypi 'sudo cp /tmp/app.py /opt/motion-ui/ && sudo systemctl restart motion-ui'
+scp services/motion-ui/app.py             daniel@minipc:/tmp/ && \
+  ssh daniel@minipc 'sudo cp /tmp/app.py /opt/motion-ui/ && sudo systemctl restart motion-ui'
 
-scp services/motion-ui/templates/index.html daniel@raspberrypi:/tmp/ && \
-  ssh daniel@raspberrypi 'sudo cp /tmp/index.html /opt/motion-ui/templates/ && sudo systemctl restart motion-ui'
+scp services/motion-ui/templates/index.html daniel@minipc:/tmp/ && \
+  ssh daniel@minipc 'sudo cp /tmp/index.html /opt/motion-ui/templates/ && sudo systemctl restart motion-ui'
 ```
 
 > **El `restart` tras tocar `index.html` no es opcional.** Flask cachea las plantillas
@@ -360,40 +429,3 @@ punta confirmado (evento 11:31:47 → `camaras.sh` 9 s → H.264 Main 13 fps 3,5
 - `app.py` asume 2 minutos de duración por evento, pero `movie_max_time` es 60 s.
 - `camaras.sh` escribe `creation_time` con la hora de procesamiento, no la del evento, y
   el `touch` final pisa la mtime.
-=======
-# MOTION MINIPC
-
-## Steps
-- Create and mount HDD (for storing movies)
-- (optional) Create and mount Ramdisk. Movies are written on ramdisk and when movie_end event is trigger a thumbnail is created and this file and the thumbnail are moved to HDD
-- Install and configure motion (see conf.d)
-- Install and configure ffmpeg (for thumbnails)
-- (optional) Install miniDlna for accessing your videos
-
-## Permissions
-- -rwxrwxr-x   1 motion motion  1050 Jan 20 15:19 camaras.sh*
-- drwxr-xr-x   3 root root 4096 Jan 18 15:25 hdd2/
-- drwxrwxrwt   2 root root   40 Jan 20 19:43 ramdisk/
-
-## Useful commands
-- sudo systemctl start motion
-- sudo systemctl stop motion
-- sudo nano /etc/motion/motion.conf
-- cat /var/log/motion/motion.log
-
-## Paths
-- /etc/motion/motion.conf
-- /etc/motion/camaras.sh
-- /media/ramdisk/
-- /media/hdd2/Camara/Recordings/
-- /var/log/motion/motion.log
-
-## Trigger Events
-- http://192.168.0.195:8080/0/action/eventstart
-- http://192.168.0.195:8080/0/action/eventend
-
-## References / Docs
-- https://motion-project.github.io/motion_config.html
-- https://www.linuxbabe.com/command-line/create-ramdisk-linux
-- https://goughlui.com/2020/10/03/review-escam-pvr008-full-hd-h-265-pan-tilt-wireless-ip-camera/
->>>>>>> origin/main

@@ -5,7 +5,7 @@ Requires=media-hdd2.mount
 
 [Service]
 Type=oneshot
-Environment=DIAS_RETENCION=180
+Environment=DIAS_RETENCION=60
 ExecStart=/usr/local/sbin/retencion-grabaciones.sh --aplicar
 Nice=10
 IOSchedulingClass=idle

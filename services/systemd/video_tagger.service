@@ -5,6 +5,9 @@ After=network.target
 [Service]
 Type=simple
 User=root
+# Sin esto Python bloquea-bufferea stdout al ir a un pipe de systemd y los
+# mensajes salen a los tirones: un proceso colgado se ve igual que uno ocupado.
+Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/video_tagger/venv/bin/python /opt/video_tagger/tagger.py
 Restart=always
 RestartSec=10

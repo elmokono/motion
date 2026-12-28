@@ -14,8 +14,29 @@ BASE_DIR = "/media/hdd2/Camara/Recordings"
 MIN_DATE = datetime(2026, 9, 10).date()
 CHECK_INTERVAL_SECONDS = 300  # 5 minutos de espera entre revisiones de carpetas
 
+# Sin timeout, una respuesta que nunca llega deja el proceso bloqueado en la
+# lectura del socket para siempre: el servicio sigue "active" pero no etiqueta
+# nada y no loguea un solo error. Paso el 2026-09-28, colgado 1h43m contra
+# 172.217.112.4:443 con la conexion ESTABLECIDA.
+HTTP_TIMEOUT_MS = 120_000          # corte por request
+MAX_ESPERA_PROCESO = 300           # tope para que Google procese el archivo subido
+
 # Inicializar el cliente de Gemini (Nuevo SDK)
-client = genai.Client(api_key=API_KEY)
+client = genai.Client(
+    api_key=API_KEY,
+    http_options=types.HttpOptions(
+        timeout=HTTP_TIMEOUT_MS,
+        # Los 503 "high demand" son frecuentes e intermitentes (hubo 94 en un
+        # solo dia). Con backoff se absorben solos en vez de dejar huecos.
+        retry_options=types.HttpRetryOptions(
+            attempts=4,
+            initial_delay=2,
+            max_delay=60,
+            exp_base=2,
+            http_status_codes=[429, 500, 502, 503, 504],
+        ),
+    ),
+)
 
 def procesar_video(video_path, json_path):
     print(f"Procesando nuevo video: {video_path}")
@@ -24,12 +45,19 @@ def procesar_video(video_path, json_path):
         # Subir el video a la API
         uploaded_file = client.files.upload(file=video_path)
         
-        # Esperar a que los servidores de Google procesen el video
+        # Esperar a que los servidores de Google procesen el video.
+        # Con tope: si el archivo se queda en PROCESSING, este bucle no tenia
+        # salida y bloqueaba el servicio entero de forma indefinida.
+        esperado = 0
         while "PROCESSING" in str(uploaded_file.state):
+            if esperado >= MAX_ESPERA_PROCESO:
+                print(f"\nGoogle no termino de procesar {video_path} en {MAX_ESPERA_PROCESO}s, lo dejo para el proximo ciclo.")
+                return
             print(".", end="", flush=True)
             time.sleep(10)
+            esperado += 10
             uploaded_file = client.files.get(name=uploaded_file.name)
-            
+
         if "FAILED" in str(uploaded_file.state):
             print("\nError al procesar el archivo en los servidores de Google.")
             return

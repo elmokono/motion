@@ -1,5 +1,20 @@
-proc            /proc           proc    defaults          0       0
-PARTUUID=e6d264fd-01  /boot/firmware  vfat    defaults          0       2
-PARTUUID=e6d264fd-02  /               ext4    defaults,noatime  0       1
-UUID=0CD6ADE6D6ADD06E /media/hdd2 ntfs3 defaults,nofail,uid=motion,gid=motion,umask=000,noatime 0 0
+# /etc/fstab: static file system information.
+#
+# Use 'blkid' to print the universally unique identifier for a
+# device; this may be used with UUID= as a more robust way to name devices
+# that works even if disks are added and removed. See fstab(5).
+#
+# systemd generates mount units based on this file, see systemd.mount(5).
+# Please run 'systemctl daemon-reload' after making changes here.
+#
+# <file system> <mount point>   <type>  <options>       <dump>  <pass>
+# / was on /dev/sda2 during installation
+UUID=08b7bba2-b887-4b90-b6dd-8d75ec855b4a /               ext4    errors=remount-ro 0       1
+# /boot/efi was on /dev/sda1 during installation
+UUID=9068-A1FC  /boot/efi       vfat    umask=0077      0       1
+# swap was on /dev/sda3 during installation
+UUID=fd6d7fcf-4372-426e-a3ac-229c72cdf509 none            swap    sw              0       0
+
+# Disco de grabaciones y ramdisk (migrados de la Pi)
+UUID=6f2f8731-6706-460d-bffc-8d61a78a8c5a /media/hdd2 ext4 defaults,nofail,x-systemd.device-timeout=15s,noatime 0 2
 tmpfs /media/ramdisk tmpfs size=500M,noatime 0 0

@@ -8,6 +8,10 @@ Type=oneshot
 ExecStart=/usr/local/sbin/net-watchdog.sh
 # Los valores se pueden ajustar sin tocar el script.
 Environment=GATEWAY=192.168.0.1
-Environment=IFACE=wlan0
+Environment=IFACE=wlp2s0
 Environment=FALLOS_SOFT=3
 Environment=FALLOS_HARD=10
+# Corre cada minuto: sin esto, el "Starting/Finished" de PID 1 (nivel info) son
+# ~4.300 lineas diarias escritas en la SD. Los avisos del script salen por
+# logger con prioridad notice por defecto, asi que siguen pasando.
+LogLevelMax=notice
